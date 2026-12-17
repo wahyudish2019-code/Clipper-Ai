@@ -1,108 +1,123 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
+import type { User } from "@supabase/supabase-js";
+import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 
-type Clip = { id: number; title: string; source: string; duration: string; score: number; status: "Menunggu" | "Disetujui" | "Ditolak" };
+type Workspace = { id: string; name: string };
+type Source = { id: string; title: string; channel_name: string | null; video_url: string | null; rights_status: string; status: string; created_at: string };
+type Clip = { id: string; title: string | null; start_seconds: number; end_seconds: number; status: string; rights_approved: boolean; source_videos?: { title: string } | null };
 
-const starterClips: Clip[] = [
-  { id: 1, title: "Kenapa keputusan besar sering terasa menakutkan?", source: "Contoh data demo · Deep Talk Society", duration: "00:48", score: 94, status: "Menunggu" },
-  { id: 2, title: "Disiplin mengalahkan motivasi", source: "Contoh data demo · Wawancara", duration: "00:36", score: 89, status: "Menunggu" },
-  { id: 3, title: "Cara berpikir saat menghadapi kegagalan", source: "Contoh data demo · Podcast", duration: "01:02", score: 86, status: "Disetujui" },
-];
-
-const trends = [
-  { category: "Podcast & bisnis", title: "Obrolan mendalam tentang keputusan dan risiko", signal: "Potensi topik", note: "Contoh ide riset, bukan tren real-time" },
-  { category: "Psikologi populer", title: "Kebiasaan kecil yang mengubah cara berpikir", signal: "Potensi topik", note: "Contoh ide riset, bukan tren real-time" },
-  { category: "Karier & produktivitas", title: "Pelajaran dari kegagalan profesional", signal: "Potensi topik", note: "Contoh ide riset, bukan tren real-time" },
-];
+const tabs = [{id:"overview",label:"Ringkasan"},{id:"sources",label:"Sumber video"},{id:"clips",label:"Clip & analisis"},{id:"approval",label:"Persetujuan"},{id:"calendar",label:"Kalender konten"}];
 
 export default function Home() {
-  const [clips, setClips] = useState(starterClips);
-  const [query, setQuery] = useState("");
-  const [sourceUrl, setSourceUrl] = useState("");
-  const [notice, setNotice] = useState("Mode demo aktif. Hubungkan API dan database untuk memakai data produksi.");
-  const [tab, setTab] = useState("overview");
-  const [busy, setBusy] = useState(false);
+  const [user,setUser] = useState<User|null>(null);
+  const [workspace,setWorkspace] = useState<Workspace|null>(null);
+  const [sources,setSources] = useState<Source[]>([]);
+  const [clips,setClips] = useState<Clip[]>([]);
+  const [tab,setTab] = useState("overview");
+  const [email,setEmail] = useState("");
+  const [password,setPassword] = useState("");
+  const [authMode,setAuthMode] = useState<"signin"|"signup">("signin");
+  const [sourceUrl,setSourceUrl] = useState("");
+  const [sourceTitle,setSourceTitle] = useState("");
+  const [rightsNote,setRightsNote] = useState("");
+  const [rightsApproved,setRightsApproved] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const [notice,setNotice] = useState("Menghubungkan ke Supabase...");
+  const [loading,setLoading] = useState(true);
 
-  const pending = useMemo(() => clips.filter((clip) => clip.status === "Menunggu").length, [clips]);
-  const filtered = useMemo(() => clips.filter((clip) => clip.title.toLowerCase().includes(query.toLowerCase())), [clips, query]);
+  useEffect(() => {
+    if (!supabase) { setNotice("Konfigurasi Supabase belum tersedia. Isi environment Vercel terlebih dahulu."); setLoading(false); return; }
+    supabase.auth.getSession().then(({data}) => { setUser(data.session?.user ?? null); setLoading(false); });
+    const {data:{subscription}} = supabase.auth.onAuthStateChange((_event,session) => setUser(session?.user ?? null));
+    return () => subscription.unsubscribe();
+  },[]);
 
-  function review(id: number, status: "Disetujui" | "Ditolak") {
-    setClips((items) => items.map((clip) => clip.id === id ? { ...clip, status } : clip));
-    setNotice(status === "Disetujui" ? "Clip disetujui dalam sesi demo. Belum dipublikasikan." : "Clip ditolak dalam sesi demo.");
+  useEffect(() => { if (user) void loadWorkspace(); else { setWorkspace(null); setSources([]); setClips([]); } },[user]);
+
+  async function loadWorkspace() {
+    if (!supabase || !user) return;
+    setLoading(true);
+    const {data:membership,error:memberError} = await supabase.from("workspace_members").select("workspace_id,role").eq("user_id",user.id).limit(1).maybeSingle();
+    if (memberError || !membership) { setNotice(memberError?.message ?? "Akun ini belum terdaftar sebagai anggota workspace. Minta owner menambahkan akses."); setLoading(false); return; }
+    const {data:ws,error:wsError} = await supabase.from("workspaces").select("id,name").eq("id",membership.workspace_id).maybeSingle();
+    if (wsError || !ws) { setNotice(wsError?.message ?? "Workspace tidak ditemukan atau akses ditolak."); setLoading(false); return; }
+    setWorkspace(ws);
+    const [sourceResult,clipResult] = await Promise.all([
+      supabase.from("source_videos").select("id,title,channel_name,video_url,rights_status,status,created_at").eq("workspace_id",ws.id).order("created_at",{ascending:false}),
+      supabase.from("clips").select("id,title,start_seconds,end_seconds,status,rights_approved,source_videos(title)").eq("workspace_id",ws.id).order("created_at",{ascending:false})
+    ]);
+    if (sourceResult.error) setNotice("Gagal memuat sumber: "+sourceResult.error.message);
+    else setSources((sourceResult.data ?? []) as Source[]);
+    if (clipResult.error) setNotice("Gagal memuat clip: "+clipResult.error.message);
+    else setClips((clipResult.data ?? []) as Clip[]);
+    if (!sourceResult.error && !clipResult.error) setNotice("Terhubung ke Supabase. Data berikut berasal dari database workspace.");
+    setLoading(false);
   }
 
-  function addSource() {
-    if (!sourceUrl.trim()) {
-      setNotice("Masukkan URL sumber terlebih dahulu.");
-      return;
-    }
-    setNotice("URL diterima di tampilan demo. Penyimpanan ke Supabase dan analisis video belum diaktifkan.");
-    setSourceUrl("");
-  }
-
-  async function runResearch() {
-    setBusy(true);
-    setNotice("Pencarian tren real-time belum aktif. Integrasi YouTube Data API perlu dikonfigurasi.");
-    await new Promise((resolve) => setTimeout(resolve, 500));
+  async function handleAuth(e:FormEvent) {
+    e.preventDefault(); if (!supabase) return;
+    setBusy(true); setNotice("Memproses autentikasi...");
+    const result = authMode === "signin"
+      ? await supabase.auth.signInWithPassword({email,password})
+      : await supabase.auth.signUp({email,password});
     setBusy(false);
+    if (result.error) setNotice(result.error.message);
+    else if (authMode === "signup" && !result.data.session) setNotice("Akun dibuat. Periksa email untuk konfirmasi, lalu masuk.");
+    else setNotice("Autentikasi berhasil. Memuat workspace...");
   }
 
-  return (
-    <main className="shell">
-      <aside className="sidebar">
-        <div className="brand"><div className="brand-mark">DT</div><div><strong>DEEP TALK</strong><span>CLIPPER OS</span></div></div>
-        <div className="workspace-label">WORKSPACE</div>
-        <nav>
-          <button className={tab === "overview" ? "nav-item active" : "nav-item"} onClick={() => setTab("overview")}><span>▦</span> Ringkasan</button>
-          <button className={tab === "sources" ? "nav-item active" : "nav-item"} onClick={() => setTab("sources")}><span>◉</span> Sumber video</button>
-          <button className={tab === "clips" ? "nav-item active" : "nav-item"} onClick={() => setTab("clips")}><span>▤</span> Clip & analisis</button>
-          <button className={tab === "approval" ? "nav-item active" : "nav-item"} onClick={() => setTab("approval")}><span>✓</span> Persetujuan <i>{pending}</i></button>
-          <button className={tab === "calendar" ? "nav-item active" : "nav-item"} onClick={() => setTab("calendar")}><span>▦</span> Kalender konten</button>
-        </nav>
-        <div className="sidebar-bottom"><div className="workspace-card"><span className="status-dot" /> <div><b>Workspace aktif</b><small>Deep Talk Society</small></div></div><div className="user-row"><div className="avatar">DS</div><div><b>Admin</b><small>Owner workspace</small></div><span className="more">•••</span></div></div>
-      </aside>
+  async function addSource(e:FormEvent) {
+    e.preventDefault();
+    if (!supabase || !workspace) return;
+    let parsed:URL; try { parsed = new URL(sourceUrl); } catch { setNotice("URL tidak valid."); return; }
+    if (!["youtube.com","www.youtube.com","youtu.be","m.youtube.com"].includes(parsed.hostname)) { setNotice("Masukkan URL YouTube yang valid."); return; }
+    if (!sourceTitle.trim()) { setNotice("Judul sumber wajib diisi."); return; }
+    setBusy(true);
+    const {error} = await supabase.from("source_videos").insert({
+      workspace_id:workspace.id, platform:"youtube", title:sourceTitle.trim(), video_url:sourceUrl.trim(), source_url:sourceUrl.trim(),
+      rights_status:rightsApproved ? "approved" : "unverified", rights_notes:rightsNote.trim() || null,
+      status:"queued", created_by:user?.id ?? null
+    });
+    setBusy(false);
+    if (error) setNotice("Sumber gagal disimpan: "+error.message);
+    else { setSourceTitle(""); setSourceUrl(""); setRightsNote(""); setRightsApproved(false); setNotice("Sumber berhasil disimpan ke database."); await loadWorkspace(); }
+  }
 
-      <section className="main-area">
-        <header className="topbar"><div className="crumb">Deep Talk Society <span>/</span> {tab === "overview" ? "Ringkasan" : tab === "sources" ? "Sumber video" : tab === "clips" ? "Clip & analisis" : tab === "approval" ? "Persetujuan" : "Kalender konten"}</div><div className="top-actions"><span className="demo-pill">● DEMO MODE</span><button className="icon-button" aria-label="Notifikasi">♧</button><div className="avatar small">DS</div></div></header>
-        <div className="content">
-          <div className="page-heading"><div><div className="eyebrow">CONTENT OPERATIONS</div><h1>{tab === "overview" ? "Ruang kendali konten" : tab === "sources" ? "Sumber video" : tab === "clips" ? "Clip & analisis" : tab === "approval" ? "Persetujuan konten" : "Kalender konten"}</h1><p>Temukan momen kuat, siapkan konten, lalu terbitkan setelah persetujuan.</p></div><button className="primary-button" onClick={() => setTab("sources")}>＋ Tambah sumber</button></div>
+  async function reviewClip(id:string,status:"approved"|"rejected") {
+    if (!supabase || !workspace) return;
+    setBusy(true);
+    const {error} = await supabase.from("clips").update({status,updated_at:new Date().toISOString()}).eq("id",id).eq("workspace_id",workspace.id);
+    setBusy(false);
+    if (error) setNotice("Perubahan gagal: "+error.message);
+    else { setNotice(status === "approved" ? "Clip disetujui. Belum dijadwalkan atau dipublikasikan." : "Clip ditolak."); await loadWorkspace(); }
+  }
 
-          <div className="notice"><span>i</span>{notice}</div>
+  async function signOut() { if (supabase) await supabase.auth.signOut(); }
 
-          {tab === "overview" && <>
-            <section className="stats-grid">
-              <Stat label="Sumber video" value="12" change="Demo data" icon="◉" />
-              <Stat label="Clip terdeteksi" value={String(clips.length)} change="Sesi ini" icon="▤" />
-              <Stat label="Menunggu persetujuan" value={String(pending)} change="Perlu ditinjau" icon="◷" />
-              <Stat label="Siap dijadwalkan" value={String(clips.filter(c => c.status === "Disetujui").length)} change="Belum dipublikasikan" icon="✓" />
-            </section>
-            <section className="two-col">
-              <div className="panel"><div className="panel-head"><div><h2>Antrean persetujuan</h2><p>Tinjau hasil sebelum masuk kalender.</p></div><button className="text-button" onClick={() => setTab("approval")}>Lihat semua →</button></div><ClipList clips={clips.filter(c => c.status === "Menunggu").slice(0, 3)} review={review} /></div>
-              <div className="panel"><div className="panel-head"><div><h2>Riset topik</h2><p>Inspirasi untuk pencarian berikutnya.</p></div><span className="soft-tag">IDE DEMO</span></div><div className="trend-list">{trends.map((trend) => <div className="trend" key={trend.title}><div className="trend-icon">↗</div><div><small>{trend.category}</small><b>{trend.title}</b><p>{trend.note}</p></div></div>)}</div><button className="secondary-button full" onClick={runResearch} disabled={busy}>{busy ? "Menyiapkan..." : "Cari tren real-time"} <span>→</span></button></div>
-            </section>
-          </>}
+  const pending = useMemo(()=>clips.filter(c=>c.status==="pending"||c.status==="draft"||c.status==="awaiting_approval"),[clips]);
+  if (!isSupabaseConfigured) return <main className="auth-shell"><div className="auth-card"><Brand/><h1>Konfigurasi belum lengkap</h1><p>Tambahkan NEXT_PUBLIC_SUPABASE_URL dan NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY di environment Vercel, lalu deploy ulang.</p></div></main>;
+  if (!user) return <main className="auth-shell"><form className="auth-card" onSubmit={handleAuth}><Brand/><div className="eyebrow">SECURE WORKSPACE</div><h1>{authMode==="signin"?"Masuk ke workspace":"Buat akun"}</h1><p>Gunakan akun yang terdaftar sebagai anggota Deep Talk Creator Workspace.</p><label>Email</label><input type="email" value={email} onChange={e=>setEmail(e.target.value)} required placeholder="nama@email.com"/><label>Password</label><input type="password" value={password} onChange={e=>setPassword(e.target.value)} required minLength={8} placeholder="Minimal 8 karakter"/><button className="primary-button wide" disabled={busy}>{busy?"Memproses...":authMode==="signin"?"Masuk":"Daftar akun"}</button><button type="button" className="text-button centered" onClick={()=>setAuthMode(authMode==="signin"?"signup":"signin")}>{authMode==="signin"?"Belum punya akun? Daftar":"Sudah punya akun? Masuk"}</button><div className="notice">{notice}</div><small>Pendaftaran tidak otomatis memberi akses workspace. Owner tetap harus mengundang/menambahkan anggota.</small></form></main>;
 
-          {tab === "sources" && <section className="panel source-panel"><div className="panel-head"><div><h2>Tambahkan sumber video</h2><p>Masukkan tautan video yang Anda miliki atau punya izin untuk diproses.</p></div><span className="soft-tag">INPUT SUMBER</span></div><label className="field-label" htmlFor="source">URL YouTube</label><div className="source-form"><input id="source" value={sourceUrl} onChange={(e) => setSourceUrl(e.target.value)} placeholder="https://www.youtube.com/watch?v=..." /><button className="primary-button" onClick={addSource}>Simpan sumber</button></div><p className="field-help">Saat ini formulir berjalan dalam mode demo. Koneksi database dan pemrosesan video belum aktif.</p><div className="empty-state"><div className="empty-icon">◉</div><b>Belum ada sumber produksi</b><p>Setelah Supabase dan YouTube API terhubung, sumber video akan muncul di sini.</p></div></section>}
-
-          {tab === "clips" && <section className="panel"><div className="panel-head"><div><h2>Daftar clip</h2><p>Clip contoh untuk menguji alur kerja dan persetujuan.</p></div><input className="search-input" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Cari clip..." /></div><ClipList clips={filtered} review={review} showAll /></section>}
-
-          {tab === "approval" && <section className="panel"><div className="panel-head"><div><h2>Perlu persetujuan</h2><p>Konten tidak akan dipublikasikan otomatis.</p></div><span className="soft-tag">{pending} MENUNGGU</span></div><ClipList clips={clips.filter(c => c.status === "Menunggu")} review={review} showAll /></section>}
-
-          {tab === "calendar" && <section className="panel"><div className="empty-state"><div className="empty-icon">▦</div><b>Kalender belum terisi</b><p>Clip yang disetujui dapat dijadwalkan setelah integrasi platform sosial diaktifkan.</p><span className="soft-tag">FITUR BERIKUTNYA</span></div></section>}
-
-          <footer>DEEP TALK CLIPPER OS <span>•</span> MVP 0.1.0 <span>•</span> Semua data pada layar ini adalah data demo.</footer>
-        </div>
-      </section>
-    </main>
-  );
+  return <main className="shell">
+    <aside className="sidebar"><Brand/><div className="workspace-label">WORKSPACE</div><nav>{tabs.map(t=><button key={t.id} className={tab===t.id?"nav-item active":"nav-item"} onClick={()=>setTab(t.id)}>{t.label}{t.id==="approval"&&<i>{pending.length}</i>}</button>)}</nav><div className="sidebar-bottom"><div className="workspace-card"><span className="status-dot"/><div><b>Workspace aktif</b><small>{workspace?.name ?? "Memuat..."}</small></div></div><div className="user-row"><div className="avatar">DT</div><div><b>{user.email}</b><small>Anggota workspace</small></div><button className="logout" onClick={signOut}>Keluar</button></div></div></aside>
+    <section className="main-area"><header className="topbar"><div className="crumb">Deep Talk Society <span>/</span> {tabs.find(t=>t.id===tab)?.label}</div><div className="top-actions"><span className="live-pill">● LIVE DATABASE</span></div></header><div className="content">
+      <div className="page-heading"><div><div className="eyebrow">CONTENT OPERATIONS</div><h1>{tab==="overview"?"Ruang kendali konten":tabs.find(t=>t.id===tab)?.label}</h1><p>Data workspace tersimpan di Supabase. Publikasi tetap membutuhkan persetujuan manusia.</p></div><button className="primary-button" onClick={()=>setTab("sources")}>＋ Tambah sumber</button></div>
+      <div className="notice"><span>i</span>{loading?"Memuat data...":notice}</div>
+      {!workspace ? <section className="panel empty-state"><b>Workspace belum dapat diakses</b><p>{notice}</p></section> : <>
+      {tab==="overview"&&<><section className="stats-grid"><Stat label="Sumber video" value={sources.length}/><Stat label="Clip tersimpan" value={clips.length}/><Stat label="Menunggu persetujuan" value={pending.length}/><Stat label="Disetujui" value={clips.filter(c=>c.status==="approved").length}/></section><section className="two-col"><div className="panel"><div className="panel-head"><div><h2>Sumber terbaru</h2><p>Data aktual dari database.</p></div><button className="text-button" onClick={()=>setTab("sources")}>Lihat semua →</button></div><SourceList sources={sources.slice(0,5)}/></div><div className="panel"><div className="panel-head"><div><h2>Antrean persetujuan</h2><p>Periksa status sebelum penjadwalan.</p></div></div><ClipList clips={pending.slice(0,5)} review={reviewClip} busy={busy}/></div></section></>}
+      {tab==="sources"&&<section className="panel"><div className="panel-head"><div><h2>Tambahkan sumber video</h2><p>Masukkan video milik sendiri atau yang sudah mendapat izin.</p></div></div><form onSubmit={addSource} className="source-form vertical"><label>Judul video<input value={sourceTitle} onChange={e=>setSourceTitle(e.target.value)} required placeholder="Judul video"/></label><label>URL YouTube<input type="url" value={sourceUrl} onChange={e=>setSourceUrl(e.target.value)} required placeholder="https://youtube.com/watch?v=..."/></label><label>Catatan hak penggunaan<input value={rightsNote} onChange={e=>setRightsNote(e.target.value)} placeholder="Contoh: video milik sendiri / izin tertulis"/></label><label className="check"><input type="checkbox" checked={rightsApproved} onChange={e=>setRightsApproved(e.target.checked)}/> Saya menyatakan memiliki hak/izin untuk memproses sumber ini.</label><button className="primary-button" disabled={busy}>Simpan ke Supabase</button></form><div className="panel-head list-heading"><div><h2>Sumber tersimpan ({sources.length})</h2></div></div><SourceList sources={sources}/></section>}
+      {tab==="clips"&&<section className="panel"><div className="panel-head"><div><h2>Clip tersimpan</h2><p>Clip hasil analisis yang tercatat di database.</p></div></div><ClipList clips={clips} review={reviewClip} busy={busy}/></section>}
+      {tab==="approval"&&<section className="panel"><div className="panel-head"><div><h2>Antrean persetujuan</h2><p>Setujui atau tolak clip. Persetujuan tidak memicu publikasi otomatis.</p></div></div><ClipList clips={pending} review={reviewClip} busy={busy}/></section>}
+      {tab==="calendar"&&<section className="panel empty-state"><b>Kalender konten belum diaktifkan</b><p>Penjadwalan akan diaktifkan setelah alur persetujuan, akun sosial, dan izin publikasi selesai diuji.</p></section>}
+      </>}
+      <footer>DEEP TALK CLIPPER OS <span>•</span> SUPABASE CONNECTED <span>•</span> HUMAN APPROVAL REQUIRED</footer>
+    </div></section>
+  </main>;
 }
 
-function Stat({ label, value, change, icon }: { label: string; value: string; change: string; icon: string }) {
-  return <div className="stat-card"><div className="stat-top"><span>{label}</span><div className="stat-icon">{icon}</div></div><strong>{value}</strong><small>{change}</small></div>;
-}
-
-function ClipList({ clips, review, showAll = false }: { clips: Clip[]; review: (id: number, status: "Disetujui" | "Ditolak") => void; showAll?: boolean }) {
-  if (!clips.length) return <div className="empty-state compact"><b>Tidak ada clip di antrean ini</b><p>Semua item sudah ditinjau.</p></div>;
-  return <div className="clip-list">{clips.map((clip) => <div className="clip-row" key={clip.id}><div className="play">▶</div><div className="clip-info"><b>{clip.title}</b><small>{clip.source} · {clip.duration}</small></div><div className="score"><b>{clip.score}</b><small>SKOR</small></div><span className={clip.status === "Disetujui" ? "status approved" : clip.status === "Ditolak" ? "status rejected" : "status pending"}>{clip.status}</span>{clip.status === "Menunggu" && <div className="review-actions"><button title="Setujui" onClick={() => review(clip.id, "Disetujui")}>✓</button><button title="Tolak" onClick={() => review(clip.id, "Ditolak")}>×</button></div>}{showAll && clip.status !== "Menunggu" && <span className="reviewed-label">Ditinjau</span>}</div>)}</div>;
-}
+function Brand(){return <div className="brand"><div className="brand-mark">DT</div><div><strong>DEEP TALK</strong><span>CLIPPER OS</span></div></div>}
+function Stat({label,value}:{label:string;value:number}){return <div className="stat-card"><div className="stat-top"><span>{label}</span><div className="stat-icon">▤</div></div><strong>{value}</strong><small>Data database</small></div>}
+function SourceList({sources}:{sources:Source[]}){if(!sources.length)return <div className="empty-state compact"><b>Belum ada sumber video</b><p>Tambahkan tautan video yang boleh Anda proses.</p></div>;return <div className="clip-list">{sources.map(s=><div className="clip-row" key={s.id}><div className="play">▶</div><div className="clip-info"><b>{s.title}</b><small>{s.channel_name||s.video_url||"Sumber YouTube"} · {new Date(s.created_at).toLocaleDateString("id-ID")}</small></div><span className={s.rights_status==="approved"?"status approved":"status pending"}>{s.rights_status==="approved"?"Hak dikonfirmasi":"Hak belum diverifikasi"}</span></div>)}</div>}
+function ClipList({clips,review,busy}:{clips:Clip[];review:(id:string,status:"approved"|"rejected")=>void;busy:boolean}){if(!clips.length)return <div className="empty-state compact"><b>Belum ada clip</b><p>Clip akan tampil setelah proses analisis berhasil dibuat.</p></div>;return <div className="clip-list">{clips.map(c=><div className="clip-row" key={c.id}><div className="play">▶</div><div className="clip-info"><b>{c.title||"Clip tanpa judul"}</b><small>{c.source_videos?.title||"Sumber video"} · {Number(c.start_seconds).toFixed(0)}s–{Number(c.end_seconds).toFixed(0)}s</small></div><span className={c.status==="approved"?"status approved":c.status==="rejected"?"status rejected":"status pending"}>{c.status}</span>{c.status!=="approved"&&c.status!=="rejected"&&<div className="review-actions"><button disabled={busy||!c.rights_approved} title={!c.rights_approved?"Hak penggunaan clip belum dikonfirmasi":"Setujui"} onClick={()=>review(c.id,"approved")}>✓</button><button disabled={busy} title="Tolak" onClick={()=>review(c.id,"rejected")}>×</button></div>}</div>)}</div>}
