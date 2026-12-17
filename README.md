@@ -1,29 +1,37 @@
 # Deep Talk Clipper OS
 
-Workspace untuk riset sumber video, analisis momen, penyusunan clip, persetujuan editorial, dan kalender konten Deep Talk Society.
+Workspace riset sumber video, pencatatan clip, persetujuan editorial, dan kalender konten Deep Talk Society.
 
-## Status MVP 0.1
+## Status MVP
 
-- Dashboard responsif dengan tema gelap premium.
-- Alur demo untuk daftar clip dan persetujuan editorial.
-- Form input URL sumber (demo; belum menyimpan ke database).
-- Helper Supabase dan template environment.
-- Belum terhubung ke YouTube Data API atau kanal sosial.
-- Tidak ada publikasi otomatis. Semua publikasi wajib melalui persetujuan manusia.
+- Autentikasi email/password melalui Supabase Auth.
+- Membaca workspace berdasarkan keanggotaan pengguna dan kebijakan RLS.
+- Menyimpan sumber video YouTube ke tabel `source_videos`.
+- Membaca daftar clip dan memperbarui status persetujuan pada tabel `clips`.
+- Publikasi otomatis sengaja tidak tersedia. Persetujuan tidak sama dengan izin hak cipta atau perintah publikasi.
 
 ## Menjalankan lokal
 
 1. Gunakan Node.js 20 atau 22.
 2. Jalankan `npm install`.
-3. Salin `.env.example` menjadi `.env.local` dan isi konfigurasi Supabase.
-4. Jalankan `npm run dev`.
+3. Salin `.env.example` menjadi `.env.local`.
+4. Isi URL dan publishable key Supabase.
+5. Jalankan `npm run dev`.
 
 ## Environment
 
 - `NEXT_PUBLIC_SUPABASE_URL`: URL project Supabase.
-- `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`: publishable key Supabase. Aman untuk client dengan RLS aktif.
-- `YOUTUBE_API_KEY`: server-side only; jangan gunakan prefix NEXT_PUBLIC dan jangan commit ke Git.
+- `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`: publishable key Supabase. Boleh digunakan di browser dengan RLS yang benar.
+- Jangan pernah memasukkan service role key ke browser atau GitHub.
 
-## Catatan hak cipta
+## Catatan konfigurasi akses
 
-Proses dan publikasi hanya konten milik sendiri, berlisensi, domain publik, atau yang pengguna punya izin untuk gunakan. Metadata publik YouTube bukan izin untuk mengunduh atau menerbitkan ulang video.
+Pengguna harus terdaftar di Supabase Auth dan memiliki baris pada `workspace_members` dengan `user_id` sama dengan UUID Auth. Kebijakan RLS membatasi akses per workspace. Pendaftaran akun baru tidak otomatis memberi akses workspace.
+
+## Batasan saat ini
+
+- YouTube Data API belum diaktifkan; URL hanya dicatat sebagai sumber.
+- Belum ada ekstraksi audio/transkrip atau pemotongan file video.
+- Belum ada integrasi Instagram, TikTok, atau YouTube publishing.
+- Kalender konten belum diaktifkan.
+- Tidak mengunduh atau menerbitkan ulang video pihak lain tanpa hak/izin yang sesuai.
